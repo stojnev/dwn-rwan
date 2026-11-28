@@ -37,7 +37,7 @@ NAB Disc Standard 1964: reproducing turntable mean speed ±0.3%, recording ±0.1
 
 Modern weighted W&F (IEC/DIN/AES6, ~4 Hz-peaked weighting) not implemented yet.
 
-## Known limits
+## Known Limits
 
 - Precision ∝ platter tilt signal: 0.2° tilt → ±0.0015 % in 60s; 0.01° → about ±0.1% in 60s (state *low tilt* below 0.15mg);
 - The device measures **its own** rotation: it must turn rigidly with the platter;
