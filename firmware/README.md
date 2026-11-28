@@ -15,11 +15,9 @@ In the Arduino IDE, select the board *Seeed XIAO nRF52840 Sense*.
 
 Open ```rwan/rwan.ino``` and upload it. The board advertises over Bluetooth as ```rwan```. The blue LED blinks while advertising and stays on when connected.
 
-The sketch has two tabs, ```rwan.ino``` and ```rpm_tracker.h```, and both are edited directly in the Arduino IDE.
+## Fix on macOS
 
-## Upload fix on macOS
-
-On macOS the upload stops with *"Python was configured to use ASCII"*. The fix is to wrap the upload tool once, and again after every board package update:
+On macOS the upload may stop with *"Python was configured to use ASCII"*. The fix is to wrap the upload tool once, and again after every board package update:
 
 ```bash
 find ~/Library/Arduino15/packages -type f -name adafruit-nrfutil | while read -r f; do
