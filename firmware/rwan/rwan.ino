@@ -28,6 +28,8 @@ using namespace Adafruit_LittleFS_Namespace;
 #define TR_NF_HP_HZ   20.0            // high band used to estimate gyro noise while spinning
 #define TR_TILT_RATE  0.1             // deg/s: faster tilt change = device moving on the platter
 #define TR_NF_RATIO   1.28            // default full-band / high-band noise energy (measured, LSM6DS3TR-C @208 Hz)
+#define TR_STOP_DROP  0.005           // 1 s speed fell >0.5% within 2 s: platter stopping
+#define TR_STOP_HOLD  0.001           // ...and keeps "stopping" until it falls <0.1% within 2 s
 // NaN test that survives -Ofast / -ffast-math (the Seeed core compiles with -Ofast)
 static inline bool trIsNanF(float v)  { uint32_t u; memcpy(&u, &v, 4); return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu); }
 static inline bool trIsNanD(double v) { uint64_t u; memcpy(&u, &v, 8); return (u & 0x7FF0000000000000ull) == 0x7FF0000000000000ull && (u & 0x000FFFFFFFFFFFFFull); }
@@ -35,7 +37,9 @@ static inline bool TR_ISNAN(float v)  { return trIsNanF(v); }
 static inline bool TR_ISNAN(double v) { return trIsNanD(v); }
 
 enum TrNoiseSrc : uint8_t { TR_NF_NONE = 0, TR_NF_ESTIMATED = 1, TR_NF_STORED = 2, TR_NF_MEASURED = 3 };
-enum TrState : uint8_t { TR_STOPPED = 0, TR_SETTLING = 1, TR_MEASURING = 2, TR_SETTLED = 3, TR_LOW_TILT = 4 };
+enum TrState : uint8_t { TR_STOPPED = 0, TR_SETTLING = 1, TR_MEASURING = 2, TR_SETTLED = 3, TR_LOW_TILT = 4, TR_STOPPING = 5 };
+// decimals for the deviation %: 2 once the RPM shows 2 or more, else 1
+static inline int trDevDecimals(int dispDec) { return dispDec >= 2 ? 2 : 1; }
 
 struct TrResult {
   double  t;          // s since start
@@ -54,7 +58,7 @@ struct TrResult {
   // display values (updated once per second, hysteresis)
   int8_t  disp_dec;   // decimals for rpm (0 = nothing to show)
   float   disp_rpm;
-  float   disp_dev;   // % deviation from nominal, shown with disp_dec-1 decimals (min 1)
+  float   disp_dev;   // % deviation from nominal, shown with trDevDecimals(disp_dec) decimals
   float   disp_live;  // 2 decimals
   float   disp_wf;    // 2 decimals
 };
@@ -118,7 +122,7 @@ public:
     haveMean = false; mx = my = 0; revSX = revSY = 0; revN = 0; revCount = 0; revTheta0 = 0; tWarm = 0;
     for (int s = 0; s < 2; s++) { for (int i = 0; i < 4; i++) lp[s][i] = 0; psi[s] = 0; angPrevValid[s] = false; angPrev[s] = 0; }
     decInit = false; decW = 0; decN = 0;
-    head = 0; count = 0; spinning = false; lastW = 0; uHead = 0; uCount = 0; tMoving = -1e9; k = 1.0; nextReport = 0; reportNo = 0;
+    head = 0; count = 0; spinning = false; stopping = false; lastW = 0; uHead = 0; uCount = 0; tMoving = -1e9; k = 1.0; nextReport = 0; reportNo = 0;
     hpX1 = hpX2 = hpY1 = hpY2 = 0; designHP();
     noiseVar = 0; noiseSrc = TR_NF_NONE; nvHead = 0; nvCount = 0; nfRatio = TR_NF_RATIO; kKnown = false; kFromLongWindow = false; kLong = 1.0; haveSaved = false; saved = Cal{0, 0, 0, 0, 0, 0}; hcX1 = hcX2 = hcY1 = hcY2 = 0; wfHead = 0; wfCount = 0;
     dispDec = 0; hRpm.reset(); hDev.reset(); hLive.reset(); hWf.reset();
@@ -245,7 +249,7 @@ private:
   double lp[2][4], psi[2], angPrev[2]; bool angPrevValid[2];
   bool decInit; double decT0, decW; uint32_t decN;
   TrPt buf[TR_BUF_N]; int head, count;
-  bool spinning; double k, nextReport, lastW; uint32_t reportNo;
+  bool spinning, stopping; double k, nextReport, lastW; uint32_t reportNo;
   double uHx[6], uHy[6], uHt[6], tMoving; int uHead, uCount;
   double hb0, hb1, hb2, ha1, ha2, hpX1, hpX2, hpY1, hpY2;
   double noiseVar; uint8_t noiseSrc; double nvBuf[5], hvBuf[5]; int nvHead, nvCount; double nfRatio;
@@ -278,7 +282,7 @@ private:
   void decimated() {
     double wavg = decW / decN;
     if (fabs(wavg) <= TR_SPIN_DPS * TR_D2R) {
-      count = 0; spinning = false; uCount = 0;
+      count = 0; spinning = false; stopping = false; uCount = 0;
       angPrevValid[0] = angPrevValid[1] = false; psi[0] = psi[1] = 0;
       return;
     }
@@ -361,6 +365,17 @@ private:
       ref = 0;
       for (int i = n - 10 * TR_P1; i < n; i++) ref += at(i).w;
       ref = fabs(ref / (10 * TR_P1));
+    }
+    if (n >= 3 * TR_P1) {                                  // decelerating: the measurement has ended
+      double w0 = 0;
+      for (int i = n - 3 * TR_P1; i < n - 2 * TR_P1; i++) w0 += at(i).w;
+      double drop = 1.0 - live / fabs(w0 / TR_P1);
+      stopping = drop > (stopping ? TR_STOP_HOLD : TR_STOP_DROP);
+    }
+    if (stopping) {
+      res.state = TR_STOPPING;
+      res.rpm_live = (float)(live * k * 60.0 / TR_TWO_PI);
+      updateDisplay(); return;
     }
     double rev = oneRevSpeed(n);
     if (rev > 0) live = rev;
@@ -445,12 +460,18 @@ private:
   }
 
   void updateDisplay() {
+    if (res.state == TR_STOPPED || res.state == TR_STOPPING) {   // blank at once, not on the next second
+      dispDec = 0; hRpm.reset(); hDev.reset(); hLive.reset(); hWf.reset();
+      res.disp_dec = 0; res.disp_rpm = NAN; res.disp_dev = NAN; res.disp_live = NAN; res.disp_wf = NAN;
+      if (res.state == TR_STOPPED) res.nominal = 0;
+      return;
+    }
     if (reportNo % 2) return;                              // display changes once per second
     if (TR_ISNAN(res.rpm)) {
       dispDec = 0; hRpm.reset(); hDev.reset(); hWf.reset();
       res.disp_dec = 0; res.disp_rpm = NAN; res.disp_dev = NAN; res.disp_wf = NAN;
-      res.disp_live = (res.state == TR_STOPPED) ? NAN : hLive.update(res.rpm_live, 2);
-      res.nominal = (res.state == TR_STOPPED) ? 0 : nearestNominal(res.rpm_live);
+      res.disp_live = hLive.update(res.rpm_live, 2);
+      res.nominal = nearestNominal(res.rpm_live);
       return;
     }
     // decimals from uncertainty, with hysteresis on the thresholds
@@ -462,8 +483,7 @@ private:
     res.nominal  = nearestNominal(res.rpm);
     res.disp_dec = (int8_t)dispDec;
     res.disp_rpm = hRpm.update(res.rpm, dispDec);
-    int dd = dispDec - 1; if (dd < 1) dd = 1;
-    res.disp_dev = hDev.update((res.rpm / res.nominal - 1.0f) * 100.0f, dd);
+    res.disp_dev = hDev.update((res.rpm / res.nominal - 1.0f) * 100.0f, trDevDecimals(dispDec));
     res.disp_live = hLive.update(res.rpm_live, 2);
     res.disp_wf = hWf.update(res.wf_pct, 2);
   }
@@ -544,7 +564,7 @@ volatile uint16_t connHandle = BLE_CONN_HANDLE_INVALID;
 
 // Result packet (40 bytes, little-endian)
 struct __attribute__((packed)) ResPkt {
-  uint8_t  state;      // 0 stopped, 1 settling, 2 measuring, 3 settled, 4 low tilt
+  uint8_t  state;      // 0 stopped, 1 settling, 2 measuring, 3 settled, 4 low tilt, 5 stopping
   uint8_t  flags;      // bits0-1: noise floor source (0 none,1 estimated,2 stored,3 measured), bit2: live calibrated, bit3: device moving
   int8_t   disp_dec;   // decimals for displayed RPM (0 = nothing to show yet)
   uint8_t  reserved;
@@ -674,11 +694,11 @@ void publishResult() {
 
   static uint32_t nPub = 0;
   if (Serial && (++nPub % 2 == 0)) {        // serial: once per second, like a display
-    static const char* names[] = {"stopped", "settling", "measuring", "settled", "low tilt"};
+    static const char* names[] = {"stopped", "settling", "measuring", "settled", "low tilt", "stopping"};
     Serial.print(names[r.state]);
     if (r.moving) Serial.print(" [moving]");
     if (r.disp_dec > 0) {
-      int dd = r.disp_dec - 1; if (dd < 1) dd = 1;
+      int dd = trDevDecimals(r.disp_dec);
       Serial.print(" | ");       Serial.print(r.disp_rpm, r.disp_dec); Serial.print(" RPM  ");
       if (r.disp_dev >= 0) Serial.print("+");
       Serial.print(r.disp_dev, dd); Serial.print("%");
@@ -688,7 +708,7 @@ void publishResult() {
       Serial.print("   (");      Serial.print(r.rpm, 4); Serial.print(" +-"); Serial.print(r.sigma, 4);
       Serial.print(", ");        Serial.print(r.window, 0); Serial.print(" s, ");
       Serial.print(r.amp_mg, 2); Serial.println(" mg)");
-    } else if (r.state != TR_STOPPED) {
+    } else if (r.state != TR_STOPPED && r.state != TR_STOPPING) {
       Serial.print(" | live ");  if (!r.k_known) Serial.print("~"); Serial.println(r.disp_live, 2);
     } else Serial.println();
   }
