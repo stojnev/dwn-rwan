@@ -5,7 +5,7 @@
 | Item | Value | Consequence |
 |---|---|---|
 | IMU | LSM6DS3TR-C, gyro ±500 dps, accel ±2 g, both 208 Hz nominal | 45 RPM = 270 dps needs ±500; 78 RPM = 468 dps fits |
-| IMU clock | internal RC — measured **+2.74 %** fast on the dev unit (213.7 Hz) | never assume the ODR: every sample is timestamped |
+| IMU clock | internal RC — measured **+2.74%** fast on the dev unit (213.7 Hz) | never assume the ODR: every sample is timestamped |
 | Time base | nRF52840 32 MHz crystal → TIMER3 at 1 MHz | ±20–40 ppm; `sd_clock_hfclk_request()` keeps the crystal on |
 | Compiler | Seeed core builds with **-Ofast** (fast-math) | `x != x` NaN tests are optimised away → bit-level NaN test |
 
