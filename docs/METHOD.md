@@ -39,7 +39,7 @@ Modern weighted W&F (IEC/DIN/AES6, ~4 Hz-peaked weighting) not implemented yet.
 
 ## Known Limits
 
-- Precision ∝ platter tilt signal: 0.2° tilt → ±0.0015 % in 60s; 0.01° → about ±0.1% in 60s (state *low tilt* below 0.15mg);
+- Precision ∝ platter tilt signal: 0.2° tilt → ±0.0015% in 60s; 0.01° → about ±0.1% in 60s (state *low tilt* below 0.15mg);
 - The device measures **its own** rotation: it must turn rigidly with the platter;
 - W&F band currently ends at ~100 Hz (208 Hz sampling); NAB specifies 200 Hz → needs 833 Hz ODR;
-- During spinning the gyro's high band shows 15–35 % extra energy (mechanical vibration), so the in-run noise estimate reads W&F ~2% low.
+- During spinning the gyro's high band shows 15–35% extra energy (mechanical vibration), so the in-run noise estimate reads W&F ~2% low.
